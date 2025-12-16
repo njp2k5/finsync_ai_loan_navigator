@@ -7,7 +7,9 @@ import { TypingIndicator } from "@/components/ui/TypingIndicator";
 import { LoadingSpinner } from "@/components/ui/LoadingSpinner";
 import { FloatingParticles } from "@/components/ui/FloatingParticles";
 import { useAuth } from "@/contexts/AuthContext";
-import { chatApi, ChatResponse } from "@/lib/api";
+import { chatApi, aiApi, emailApi, ChatResponse } from "@/lib/api";
+// Note: direct Gemini client is no longer used by the chat UI; we call the backend AI endpoint instead.
+import { loadCustomerData, loadUserData } from "@/lib/storage";
 import { toast } from "@/hooks/use-toast";
 import {
   Send,
@@ -23,6 +25,12 @@ import {
   X,
   Download,
 } from "lucide-react";
+
+// Markdown rendering (optional dev dependency). If you haven't installed these yet, run `npm install react-markdown remark-gfm`.
+// @ts-ignore
+import ReactMarkdown from "react-markdown";
+// @ts-ignore
+import remarkGfm from "remark-gfm";
 
 interface Message {
   id: string;
@@ -52,6 +60,9 @@ export default function Chat() {
   const [showUpload, setShowUpload] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [showApproval, setShowApproval] = useState(false);
+  const [showFinalisePrompt, setShowFinalisePrompt] = useState(false);
+  const [showConfirmFinalise, setShowConfirmFinalise] = useState(false);
+  const [isFinalising, setIsFinalising] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
   // Initialize session
@@ -86,10 +97,17 @@ export default function Chat() {
     initSession();
   }, []);
 
+  function cleanMessageContent(raw: string) {
+    // Remove common wrapper tokens from model outputs (e.g., [/INST], /INST, etc.)
+    return raw.replace(/\[?\/?INST\]?/gi, "").trim();
+  }
+
   // Auto-scroll to bottom
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isTyping]);
+
+  const markupRegex = /(\*\*|`|<\/?[^>]+>|^\s*[-*]\s|\d+\.\s|\/INST|\[\/INST\]|###)/m;
 
   const handleSend = async () => {
     if (!input.trim() || !sessionId) return;
@@ -102,28 +120,149 @@ export default function Chat() {
     };
     
     setMessages((prev) => [...prev, userMessage]);
+    // Detect if user intends to finalise the application and prompt them
+    if (detectFinaliseIntent(userMessage.content)) {
+      setShowFinalisePrompt(true);
+    }
     setInput("");
     setIsTyping(true);
     setActiveAgents([]);
     
-    const { data, error } = await chatApi.sendMessage(sessionId, userMessage.content);
-    
-    setIsTyping(false);
-    
-    if (error) {
-      toast({ title: "Failed to send message", description: error, variant: "destructive" });
-      // Mock response for demo
-      const mockResponse: ChatResponse = {
-        response: "I understand you're looking for a personal loan. Based on your profile, I can see you have an excellent credit score of 745. Let me check with our underwriting team for the best rates available.",
-        agents: ["sales", "underwriting"],
-        salary_slip: false,
-        finalise: false,
-      };
-      handleAIResponse(mockResponse);
-    } else if (data) {
-      handleAIResponse(data);
+    // Call the backend AI endpoint with message + user_id and attach user profile
+    setIsTyping(true);
+    try {
+      const userId = user?.id || "";
+
+      // Load saved profile (per-customer or global fallback)
+      let profileObj: any = null;
+      try {
+        profileObj = userId ? loadCustomerData(userId) : loadUserData();
+      } catch (err) {
+        console.warn("Failed to load profile data for AI request:", err);
+      }
+
+      // Build formatted profile snippet
+      let profileSnippet = "";
+      if (profileObj) {
+        profileSnippet = "User Profile:\n" +
+          Object.entries(profileObj)
+            .map(([k, v]) => {
+              try {
+                if (v === null || v === undefined) return `${k}: `;
+                if (typeof v === "object") return `${k}: ${JSON.stringify(v)}`;
+                return `${k}: ${v}`;
+              } catch (e) {
+                return `${k}: ${String(v)}`;
+              }
+            })
+            .join("\n");
+      }
+
+      const messageToSend = profileSnippet ? `${userMessage.content}\n\n${profileSnippet}` : userMessage.content;
+
+      const { data, error } = await aiApi.sendMessage(messageToSend, userId);
+      setIsTyping(false);
+
+      if (error || !data) {
+        toast({ title: "Assistant unavailable", description: error || "No response from AI service.", variant: "destructive" });
+        handleAIResponse({ response: "Sorry, I'm having trouble right now. Please try again in a few moments.", agents: [], salary_slip: false, finalise: false });
+      } else {
+        // data matches the ChatResponse shape expected by handleAIResponse
+        handleAIResponse(data);
+      }
+    } catch (err: any) {
+      setIsTyping(false);
+      console.error("Error calling AI endpoint:", err);
+      toast({ title: "Failed to send message", description: err?.message || String(err), variant: "destructive" });
+      handleAIResponse({ response: "Sorry, I couldn't process that message right now.", agents: [], salary_slip: false, finalise: false });
     }
   };
+
+  function detectFinaliseIntent(text: string) {
+    if (!text) return false;
+    const re = /finali[sz]e|finalis(e|ation)|finaliz(e|ation)|proceed with (the )?application|submit( the)? application|i\s*want to\s*(finalize|finalise|proceed)|let'?s proceed|we can proceed/i;
+    return re.test(text);
+  }
+
+  async function confirmFinalise() {
+    setShowConfirmFinalise(false);
+    setIsFinalising(true);
+
+    try {
+      const userId = user?.id || "";
+      // Load profile and build snippet (same as send flow)
+      let profileObj: any = null;
+      try {
+        profileObj = userId ? loadCustomerData(userId) : loadUserData();
+      } catch (err) {
+        console.warn("Failed to load profile data for finalise:", err);
+      }
+
+      let profileSnippet = "";
+      if (profileObj) {
+        profileSnippet = "User Profile:\n" +
+          Object.entries(profileObj)
+            .map(([k, v]) => {
+              try {
+                if (v === null || v === undefined) return `${k}: `;
+                if (typeof v === "object") return `${k}: ${JSON.stringify(v)}`;
+                return `${k}: ${v}`;
+              } catch (e) {
+                return `${k}: ${String(v)}`;
+              }
+            })
+            .join("\n");
+      }
+
+      const messageToSend = profileSnippet ? `Please finalize this application.\n\n${profileSnippet}` : `Please finalize this application.`;
+      const { data, error } = await aiApi.sendMessage(messageToSend, userId);
+      setIsFinalising(false);
+
+      // Immediately show email-sent confirmation to the user (per spec)
+      const emailAddr = user?.email || (profileObj?.kycProfile as any)?.email || "your registered mail id";
+      toast({ title: "Confirmation email sent", description: `A mail has been sent to your registered mail id (${emailAddr})` });
+
+      // Call the backend email endpoint (fire-and-forget, but handle errors)
+      try {
+        const payload = {
+          name: (profileObj?.kycProfile as any)?.name || user?.name || "",
+          age: (profileObj?.kycProfile as any)?.age || parseInt((profileObj?.profileData as any)?.age || "0") || 0,
+          loan_amount: (profileObj?.kycProfile as any)?.desired_amount || parseFloat((profileObj?.profileData as any)?.desired_amount || "0") || 0,
+          emi: (profileObj?.kycProfile as any)?.existing_emi || (profileObj?.kpiData as any)?.existing_emi || 0,
+          interest_rate: (profileObj as any)?.interest_rate || 0,
+          tenure_months: (profileObj?.kycProfile as any)?.desired_tenure_months || parseInt((profileObj?.profileData as any)?.desired_tenure || "0") || 0,
+          email: user?.email || (profileObj?.kycProfile as any)?.email || "",
+        };
+
+        const emailResp = await emailApi.sendLoanConfirmation(payload as any);
+        if (emailResp.error) {
+          console.warn("Email send failed:", emailResp.error);
+          toast({ title: "Email failed", description: "Failed to send confirmation email. Please try again.", variant: "destructive" });
+        }
+      } catch (emailErr) {
+        console.error("Error sending confirmation email:", emailErr);
+        toast({ title: "Email failed", description: "Failed to send confirmation email. Please try again.", variant: "destructive" });
+      }
+
+      if (error || !data) {
+        toast({ title: "Finalise failed", description: error || "No response from AI service.", variant: "destructive" });
+        setShowFinalisePrompt(false);
+        return;
+      }
+
+      // Append AI response into chat and handle flags
+      handleAIResponse(data);
+      // If the response indicates finalise/approval, show approval modal
+      if (data.finalise) setShowApproval(true);
+      // Hide the prompt now that user confirmed
+      setShowFinalisePrompt(false);
+    } catch (err: any) {
+      setIsFinalising(false);
+      toast({ title: "Finalise failed", description: err?.message || String(err), variant: "destructive" });
+    }
+  }
+
+  // retry helper removed — not needed when using backend AI endpoint
 
   const handleAIResponse = (response: ChatResponse) => {
     // Show agents working
@@ -223,6 +362,7 @@ export default function Chat() {
         {/* Chat Messages */}
         <div className="flex-1 overflow-y-auto p-4">
           <div className="max-w-3xl mx-auto space-y-4">
+            {/* No Gemini debug info — chat uses backend AI endpoint */}
             <AnimatePresence>
               {messages.map((message) => (
                 <motion.div
@@ -250,7 +390,14 @@ export default function Chat() {
                           : "chat-bubble-ai"
                       }
                     >
-                      <p>{message.content}</p>
+                      {/* Render markdown/markup when present for nicer formatting */}
+                      {markupRegex.test(message.content) ? (
+                        <div className="prose prose-invert max-w-none break-words">
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>{cleanMessageContent(message.content)}</ReactMarkdown>
+                        </div>
+                      ) : (
+                        <p>{message.content}</p>
+                      )}
                       <p className="text-xs text-muted-foreground mt-2">
                         {message.timestamp.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                       </p>
@@ -412,6 +559,18 @@ export default function Chat() {
 
       {/* Input Area */}
       <div className="border-t border-border/50 backdrop-blur-xl bg-background/80 p-4 relative z-20">
+        {showFinalisePrompt && (
+          <div className="max-w-3xl mx-auto mb-3 p-3 rounded-md bg-yellow-900/10 border border-yellow-700/20 text-yellow-300 flex items-center justify-between">
+            <div>
+              <strong>Looks like you want to finalise this application.</strong>
+              <div className="text-xs mt-1">Click <em>Finalize Application</em> to confirm and send the finalisation request.</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <AnimatedButton size="sm" variant="outline" onClick={() => setShowFinalisePrompt(false)}>Cancel</AnimatedButton>
+              <AnimatedButton size="sm" variant="primary" onClick={() => setShowConfirmFinalise(true)} isLoading={isFinalising}>Finalize Application</AnimatedButton>
+            </div>
+          </div>
+        )}
         <div className="max-w-3xl mx-auto flex gap-3">
           <input
             type="text"
@@ -430,6 +589,22 @@ export default function Chat() {
           </AnimatedButton>
         </div>
       </div>
+
+      {/* Finalise confirmation modal */}
+      <AnimatePresence>
+        {showConfirmFinalise && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+            <GlassCard className="p-6 max-w-md w-full text-center">
+              <h3 className="text-xl font-bold mb-2">Finalize Application</h3>
+              <p className="text-muted-foreground mb-6">You're about to finalize this loan application. This will send a request to process final approvals. Are you sure you want to proceed?</p>
+              <div className="flex gap-3 justify-center">
+                <AnimatedButton variant="outline" onClick={() => setShowConfirmFinalise(false)}>Cancel</AnimatedButton>
+                <AnimatedButton variant="primary" onClick={confirmFinalise} isLoading={isFinalising}>Confirm Finalize</AnimatedButton>
+              </div>
+            </GlassCard>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

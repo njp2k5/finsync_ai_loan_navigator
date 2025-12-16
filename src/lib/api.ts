@@ -1,4 +1,7 @@
-const API_BASE_URL = "https://finsync-ai-backend.onrender.com";
+// Use a relative base URL in development so Vite's dev proxy can forward requests
+// to the backend (avoids CORS during local development). In production this
+// should point to your real backend host if it's on a different origin.
+const API_BASE_URL = import.meta.env.DEV ? "" : "https://finsync-ai-backend.onrender.com";
 
 interface ApiResponse<T> {
   data?: T;
@@ -35,13 +38,27 @@ async function apiRequest<T>(
 
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
-      throw new Error(errorData.detail || `Request failed with status ${response.status}`);
+      // Ensure error detail is a string for clearer messages
+      const detail = errorData?.detail
+        ? (typeof errorData.detail === "string" ? errorData.detail : JSON.stringify(errorData.detail))
+        : null;
+      const text = detail || (errorData?.error || errorData?.message) || `Request failed with status ${response.status}`;
+      throw new Error(text);
     }
 
     const data = await response.json();
     return { data };
   } catch (error) {
-    console.error("API Error:", error);
+    // Distinguish between abort/timeouts and other errors for clearer UX
+    console.error("API Error:", { endpoint, error });
+
+    // Detect AbortError (fetch aborted due to timeout or explicit abort)
+    const errName = (error as any)?.name || "";
+    const errMsg = (error as any)?.message || String(error);
+    if (errName === "AbortError" || /aborted/i.test(errMsg)) {
+      return { error: `Request to ${endpoint} timed out or was aborted.` };
+    }
+
     return { error: error instanceof Error ? error.message : "An error occurred" };
   }
 }
@@ -51,23 +68,37 @@ export const authApi = {
   signup: (data: { name: string; email: string; phone: string; password: string }) =>
     apiRequest("/api/auth/signup", { method: "POST", body: JSON.stringify(data) }),
   
-  login: (data: { email: string; password: string }) =>
-    apiRequest<{ access_token: string; user_id: string }>("/api/auth/login", {
+  login: (data: { email: string; password: string }) => {
+    const formData = new URLSearchParams();
+    formData.append("username", data.email);
+    formData.append("password", data.password);
+    
+    return apiRequest<{ access_token: string; user_id: string }>("/api/auth/login", {
       method: "POST",
-      body: JSON.stringify(data),
-    }),
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: formData.toString(),
+    });
+  },
 };
 
 // User APIs
 export const userApi = {
+  getMe: () =>
+    apiRequest<{ customer_id: string }>("/api/me", { method: "GET" }),
+  
+  fetchKYC: () =>
+    apiRequest<KYCResponse>("/api/user/fetch-kyc", { method: "POST" }),
+  
   fetchKPIs: (userId: string) =>
     apiRequest(`/api/user/${userId}/fetch-kpis`, { method: "POST" }),
   
-  fetchCreditScore: (userId: string) =>
-    apiRequest<{ credit_score: number }>(`/api/user/${userId}/fetch-credit-score`, { method: "POST" }),
+  fetchCreditScore: () =>
+    apiRequest<{ credit_score: number }>("/api/user/fetch-credit-score", { method: "POST" }),
   
-  fetchOffers: (userId: string) =>
-    apiRequest<{ offers: Offer[] }>(`/api/user/${userId}/fetch-offers`, { method: "POST" }),
+  fetchOffers: () =>
+    apiRequest<{ pre_approved_limit: number }>("/api/user/fetch-offers", { method: "POST" }),
   
   saveProfile: (userId: string, data: UserProfile) =>
     apiRequest(`/api/user/${userId}/save-profile`, {
@@ -96,12 +127,44 @@ export const chatApi = {
   uploadSalarySlip: (sessionId: string, file: File) => {
     const formData = new FormData();
     formData.append("file", file);
+    // File uploads can take longer, give extra time before abort
     return apiRequest(`/api/chat/${sessionId}/upload-salary`, {
       method: "POST",
       body: formData,
       headers: {}, // Let browser set content-type for FormData
-    });
+    }, 30000);
   },
+};
+
+// External AI endpoint used by the chat UI. Accepts { message, user_id } and
+// returns { response, agents, salary_slip, finalise }.
+export const aiApi = {
+  sendMessage: (message: string, userId: string) =>
+    // AI requests may take longer to process so increase timeout
+    apiRequest<ChatResponse>(`/api/ai/chat`, {
+      method: "POST",
+      body: JSON.stringify({ message, user_id: userId }),
+    }, 20000),
+};
+
+// Email APIs
+export interface LoanConfirmationPayload {
+  name: string;
+  age: number;
+  loan_amount: number;
+  emi: number;
+  interest_rate: number;
+  tenure_months: number;
+  email: string;
+}
+
+export const emailApi = {
+  sendLoanConfirmation: (payload: LoanConfirmationPayload) =>
+    // Use a slightly longer timeout for sending emails
+    apiRequest(`/api/email/send-loan-confirmation`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }, 15000),
 };
 
 // Types
@@ -146,4 +209,26 @@ export interface ChatResponse {
   agents: string[];
   salary_slip: boolean;
   finalise: boolean;
+}
+
+export interface KYCProfile {
+  customer_id: string;
+  age: number;
+  session_id: string;
+  existing_emi: number;
+  loan_type: string;
+  desired_tenure_months: number;
+  salary_reported: number | null;
+  id: string;
+  name: string;
+  income_monthly: number;
+  employment_type: string;
+  desired_amount: number;
+  created_at: string;
+}
+
+export interface KYCResponse {
+  saved: boolean;
+  session_id: string;
+  profile: KYCProfile;
 }

@@ -1,0 +1,32 @@
+{
+  "profileData": {
+    "age": "",
+    "employment_type": "salaried",
+    "loan_type": "personal",
+    "desired_amount": "",
+    "desired_tenure": ""
+  },
+  "kycProfile": {
+    "customer_id": "",
+    "age": 0,
+    "session_id": "",
+    "existing_emi": 0,
+    "loan_type": "",
+    "desired_tenure_months": 0,
+    "salary_reported": null,
+    "id": "",
+    "name": "",
+    "income_monthly": 0,
+    "employment_type": "",
+    "desired_amount": 0,
+    "created_at": ""
+  },
+  "creditScore": 0,
+  "preApprovedLimit": 0,
+  "kpiData": {
+    "income": 0,
+    "existing_emi": 0
+  },
+  "savedAt": ""
+}
+

@@ -1,8 +1,8 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap');
 
 @layer base {
   :root {
@@ -94,6 +94,16 @@
   body {
     @apply bg-background text-foreground font-sans antialiased;
     font-family: 'Inter', sans-serif;
+    margin: 0;
+    padding: 0;
+    background-color: hsl(240, 15%, 5%) !important;
+    color: hsl(0, 0%, 95%) !important;
+    min-height: 100vh;
+  }
+  
+  #root {
+    min-height: 100vh;
+    background-color: hsl(240, 15%, 5%);
   }
 
   h1, h2, h3, h4, h5, h6 {
