@@ -7,7 +7,7 @@ import { TypingIndicator } from "@/components/ui/TypingIndicator";
 import { LoadingSpinner } from "@/components/ui/LoadingSpinner";
 import { FloatingParticles } from "@/components/ui/FloatingParticles";
 import { useAuth } from "@/contexts/AuthContext";
-import { chatApi, aiApi, emailApi, ChatResponse } from "@/lib/api";
+import { chatApi, aiApi, emailApi, ChatResponse, LoanConfirmationPayload } from "@/lib/api";
 // Note: direct Gemini client is no longer used by the chat UI; we call the backend AI endpoint instead.
 import { loadCustomerData, loadUserData } from "@/lib/storage";
 import { toast } from "@/hooks/use-toast";
@@ -102,6 +102,34 @@ export default function Chat() {
     return raw.replace(/\[?\/?INST\]?/gi, "").trim();
   }
 
+  // Basic user message sanitization before sending to the AI backend.
+  function sanitizeUserMessage(text: string) {
+    if (!text) return "";
+    // Remove non-printable control characters, collapse whitespace, trim, and limit length
+    const cleaned = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").replace(/\s+/g, " ").trim();
+    return cleaned.length > 5000 ? cleaned.slice(0, 5000) : cleaned;
+  }
+
+  function buildLoanConfirmationPayload(profileObj: any, user: any): LoanConfirmationPayload {
+    const name = (profileObj?.kycProfile?.name as string) || user?.name || "";
+    const age = Number(profileObj?.kycProfile?.age || parseInt(profileObj?.profileData?.age || "0") || 0) || 0;
+    const loan_amount = Number(profileObj?.kycProfile?.desired_amount || profileObj?.profileData?.desired_amount || 0) || 0;
+    const emi = Number(profileObj?.kycProfile?.existing_emi || profileObj?.kpiData?.existing_emi || 0) || 0;
+    const interest_rate = Number(profileObj?.interest_rate || 0) || 0;
+    const tenure_months = Number(profileObj?.kycProfile?.desired_tenure_months || parseInt(profileObj?.profileData?.desired_tenure || "0") || 0) || 0;
+    const emailAddr = user?.email || profileObj?.kycProfile?.email || "";
+
+    return {
+      name,
+      age,
+      loan_amount,
+      emi,
+      interest_rate,
+      tenure_months,
+      email: emailAddr,
+    };
+  }
+
   // Auto-scroll to bottom
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -127,38 +155,11 @@ export default function Chat() {
     setInput("");
     setIsTyping(true);
     setActiveAgents([]);
-    
-    // Call the backend AI endpoint with message + user_id and attach user profile
-    setIsTyping(true);
     try {
       const userId = user?.id || "";
 
-      // Load saved profile (per-customer or global fallback)
-      let profileObj: any = null;
-      try {
-        profileObj = userId ? loadCustomerData(userId) : loadUserData();
-      } catch (err) {
-        console.warn("Failed to load profile data for AI request:", err);
-      }
-
-      // Build formatted profile snippet
-      let profileSnippet = "";
-      if (profileObj) {
-        profileSnippet = "User Profile:\n" +
-          Object.entries(profileObj)
-            .map(([k, v]) => {
-              try {
-                if (v === null || v === undefined) return `${k}: `;
-                if (typeof v === "object") return `${k}: ${JSON.stringify(v)}`;
-                return `${k}: ${v}`;
-              } catch (e) {
-                return `${k}: ${String(v)}`;
-              }
-            })
-            .join("\n");
-      }
-
-      const messageToSend = profileSnippet ? `${userMessage.content}\n\n${profileSnippet}` : userMessage.content;
+      const sanitized = sanitizeUserMessage(userMessage.content);
+      const messageToSend = sanitized;
 
       const { data, error } = await aiApi.sendMessage(messageToSend, userId);
       setIsTyping(false);
@@ -190,7 +191,7 @@ export default function Chat() {
 
     try {
       const userId = user?.id || "";
-      // Load profile and build snippet (same as send flow)
+      // Load profile for payload building
       let profileObj: any = null;
       try {
         profileObj = userId ? loadCustomerData(userId) : loadUserData();
@@ -198,51 +199,27 @@ export default function Chat() {
         console.warn("Failed to load profile data for finalise:", err);
       }
 
-      let profileSnippet = "";
-      if (profileObj) {
-        profileSnippet = "User Profile:\n" +
-          Object.entries(profileObj)
-            .map(([k, v]) => {
-              try {
-                if (v === null || v === undefined) return `${k}: `;
-                if (typeof v === "object") return `${k}: ${JSON.stringify(v)}`;
-                return `${k}: ${v}`;
-              } catch (e) {
-                return `${k}: ${String(v)}`;
-              }
-            })
-            .join("\n");
-      }
+      const payload = buildLoanConfirmationPayload(profileObj, user);
 
-      const messageToSend = profileSnippet ? `Please finalize this application.\n\n${profileSnippet}` : `Please finalize this application.`;
-      const { data, error } = await aiApi.sendMessage(messageToSend, userId);
-      setIsFinalising(false);
-
-      // Immediately show email-sent confirmation to the user (per spec)
-      const emailAddr = user?.email || (profileObj?.kycProfile as any)?.email || "your registered mail id";
+      // Inform the user immediately and trigger email send (fire-and-forget)
+      const emailAddr = payload.email || "your registered mail id";
       toast({ title: "Confirmation email sent", description: `A mail has been sent to your registered mail id (${emailAddr})` });
 
-      // Call the backend email endpoint (fire-and-forget, but handle errors)
-      try {
-        const payload = {
-          name: (profileObj?.kycProfile as any)?.name || user?.name || "",
-          age: (profileObj?.kycProfile as any)?.age || parseInt((profileObj?.profileData as any)?.age || "0") || 0,
-          loan_amount: (profileObj?.kycProfile as any)?.desired_amount || parseFloat((profileObj?.profileData as any)?.desired_amount || "0") || 0,
-          emi: (profileObj?.kycProfile as any)?.existing_emi || (profileObj?.kpiData as any)?.existing_emi || 0,
-          interest_rate: (profileObj as any)?.interest_rate || 0,
-          tenure_months: (profileObj?.kycProfile as any)?.desired_tenure_months || parseInt((profileObj?.profileData as any)?.desired_tenure || "0") || 0,
-          email: user?.email || (profileObj?.kycProfile as any)?.email || "",
-        };
-
-        const emailResp = await emailApi.sendLoanConfirmation(payload as any);
+      // Fire email send asynchronously; report failure if it occurs
+      emailApi.sendLoanConfirmation(payload as any).then((emailResp) => {
         if (emailResp.error) {
           console.warn("Email send failed:", emailResp.error);
           toast({ title: "Email failed", description: "Failed to send confirmation email. Please try again.", variant: "destructive" });
         }
-      } catch (emailErr) {
+      }).catch((emailErr) => {
         console.error("Error sending confirmation email:", emailErr);
         toast({ title: "Email failed", description: "Failed to send confirmation email. Please try again.", variant: "destructive" });
-      }
+      });
+
+      // Send a minimal, sanitized finalise message to the AI (no profile text attached)
+      const sanitizedFinalise = sanitizeUserMessage("Please finalize this application.");
+      const { data, error } = await aiApi.sendMessage(sanitizedFinalise, userId);
+      setIsFinalising(false);
 
       if (error || !data) {
         toast({ title: "Finalise failed", description: error || "No response from AI service.", variant: "destructive" });
@@ -252,9 +229,7 @@ export default function Chat() {
 
       // Append AI response into chat and handle flags
       handleAIResponse(data);
-      // If the response indicates finalise/approval, show approval modal
       if (data.finalise) setShowApproval(true);
-      // Hide the prompt now that user confirmed
       setShowFinalisePrompt(false);
     } catch (err: any) {
       setIsFinalising(false);
