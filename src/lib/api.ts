@@ -139,11 +139,15 @@ export const chatApi = {
 // External AI endpoint used by the chat UI. Accepts { message, user_id } and
 // returns { response, agents, salary_slip, finalise }.
 export const aiApi = {
-  sendMessage: (message: string, userId: string) =>
+  /**
+   * Send a message to the AI backend. Optionally include a minimal profile summary
+   * which will be forwarded to the model (openrouter/backed) as `profile_summary`.
+   */
+  sendMessage: (message: string, userId: string, profileSummary?: string) =>
     // AI requests may take longer to process so increase timeout
     apiRequest<ChatResponse>(`/api/ai/chat`, {
       method: "POST",
-      body: JSON.stringify({ message, user_id: userId }),
+      body: JSON.stringify({ message, user_id: userId, profile_summary: profileSummary }),
     }, 20000),
 };
 

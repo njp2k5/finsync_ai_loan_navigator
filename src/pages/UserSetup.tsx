@@ -9,7 +9,7 @@ import { LoadingSpinner } from "@/components/ui/LoadingSpinner";
 import { FloatingParticles } from "@/components/ui/FloatingParticles";
 import { useAuth } from "@/contexts/AuthContext";
 import { userApi, KYCProfile } from "@/lib/api";
-import { saveUserData, saveCustomerData, downloadCustomerDataAsJSON, downloadUserDataAsJSON } from "@/lib/storage";
+import { saveUserData, saveCustomerData } from "@/lib/storage";
 import { toast } from "@/hooks/use-toast";
 import {
   User,
@@ -198,13 +198,6 @@ export default function UserSetup() {
         preApprovedLimit: preApprovedLimit || undefined,
         kpiData: kpiData || undefined,
       });
-
-      // Trigger a download of the JSON for the user so they have the file locally
-      try {
-        downloadCustomerDataAsJSON(user.id);
-      } catch (err) {
-        console.error("Failed to trigger customer JSON download:", err);
-      }
     } else {
       saveUserData({
         profileData,
@@ -213,27 +206,20 @@ export default function UserSetup() {
         preApprovedLimit: preApprovedLimit || undefined,
         kpiData: kpiData || undefined,
       });
-
-      // Trigger a download of the global JSON as fallback
-      try {
-        downloadUserDataAsJSON();
-      } catch (err) {
-        console.error("Failed to trigger global JSON download:", err);
-      }
     }
 
     updateUser({ profileComplete: true });
 
     if (serverError) {
-      // Server save failed, but we persisted locally and triggered a download
+      // Server save failed, but we persisted locally
       toast({
         title: "Saved Locally",
-        description: "Couldn't save to server — your data was saved locally and downloaded.",
+        description: "Couldn't save to server — your data was saved locally.",
         variant: "destructive",
       });
     } else if (!user?.id) {
       // No server used, but local save succeeded
-      toast({ title: "Saved Locally", description: "Your profile was saved and downloaded." });
+      toast({ title: "Saved Locally", description: "Your profile was saved locally." });
     } else {
       toast({ title: "Profile Saved!", description: "Redirecting to dashboard..." });
     }

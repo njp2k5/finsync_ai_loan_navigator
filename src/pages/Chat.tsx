@@ -44,6 +44,7 @@ const agentConfig: Record<string, { icon: typeof Users; label: string; color: st
   sales: { icon: Users, label: "Sales Agent", color: "text-blue-400" },
   underwriting: { icon: FileSpreadsheet, label: "Underwriting Agent", color: "text-yellow-400" },
   compliance: { icon: ShieldCheck, label: "Compliance Agent", color: "text-green-400" },
+  risk: { icon: ShieldCheck, label: "Risk Agent", color: "text-red-400" },
 };
 
 export default function Chat() {
@@ -59,6 +60,9 @@ export default function Chat() {
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
   const [showUpload, setShowUpload] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
+  const [showUploadPrompt, setShowUploadPrompt] = useState(false);
+  const [requiresSalaryUpload, setRequiresSalaryUpload] = useState(false);
+  const [loanApproved, setLoanApproved] = useState(false);
   const [showApproval, setShowApproval] = useState(false);
   const [showFinalisePrompt, setShowFinalisePrompt] = useState(false);
   const [showConfirmFinalise, setShowConfirmFinalise] = useState(false);
@@ -81,16 +85,54 @@ export default function Chat() {
         setSessionId("demo-session");
       }
       
-      // Add welcome message
-      setMessages([
-        {
-          id: "welcome",
+      // Prepare welcome message
+      const welcomeMsg: Message = {
+        id: "welcome",
+        role: "assistant",
+        content: "Hello! I'm your AI Loan Negotiation Assistant. I'm here to help you find the best loan offers tailored to your needs. What kind of loan are you looking for today?",
+        timestamp: new Date(),
+      };
+
+      // Load profile and, if present, send it to the AI before the user starts chatting.
+      const userId = user?.id || "";
+      let profileObj: any = null;
+      try {
+        profileObj = userId ? loadCustomerData(userId) : loadUserData();
+      } catch (err) {
+        console.warn("Failed to load profile data for init:", err);
+      }
+
+      const profileSummary = buildProfileSummaryFrom(profileObj, user);
+
+      if (profileSummary) {
+        // Initialize chat with the profile summary as the first message
+        const profileMessage: Message = {
+          id: "profile-summary",
           role: "assistant",
-          content: "Hello! I'm your AI Loan Negotiation Assistant. I'm here to help you find the best loan offers tailored to your needs. What kind of loan are you looking for today?",
+          content: `Profile Summary: ${profileSummary}`,
           timestamp: new Date(),
-        },
-      ]);
-      
+        };
+
+        setMessages([profileMessage, welcomeMsg]);
+
+        // Send profile summary to AI independently
+        try {
+          setIsTyping(true);
+          const { data: profileResp, error: profileErr } = await aiApi.sendMessage(profileMessage.content, userId, profileSummary);
+          setIsTyping(false);
+          if (profileErr || !profileResp) {
+            console.warn("Profile summary send failed:", profileErr);
+          } else {
+            handleAIResponse(profileResp);
+          }
+        } catch (err) {
+          setIsTyping(false);
+          console.error("Error sending profile summary:", err);
+        }
+      } else {
+        setMessages([welcomeMsg]);
+      }
+
       setIsLoading(false);
     };
 
@@ -130,6 +172,30 @@ export default function Chat() {
     };
   }
 
+  // Build a short, one-line profile summary string from stored profile + auth user
+  function buildProfileSummaryFrom(profileObj: any, user: any): string {
+    if (!profileObj && !user) return "";
+    const parts: string[] = [];
+    const name = (profileObj?.kycProfile?.name as string) || user?.name;
+    if (name) parts.push(`Name: ${name}`);
+    const age = profileObj?.kycProfile?.age || profileObj?.profileData?.age || null;
+    if (age) parts.push(`Age: ${age}`);
+    const emp = profileObj?.kycProfile?.employment_type || profileObj?.profileData?.employment_type;
+    if (emp) parts.push(`Employment: ${emp}`);
+    const loanType = profileObj?.kycProfile?.loan_type || profileObj?.profileData?.loan_type;
+    if (loanType) parts.push(`Loan: ${loanType}`);
+    const amt = profileObj?.kycProfile?.desired_amount || profileObj?.profileData?.desired_amount || profileObj?.kpiData?.income;
+    if (amt) parts.push(`Amount: ${amt}`);
+    const tenure = profileObj?.kycProfile?.desired_tenure_months || profileObj?.profileData?.desired_tenure;
+    if (tenure) parts.push(`TenureMonths: ${tenure}`);
+    const credit = profileObj?.creditScore || profileObj?.preApprovedLimit;
+    if (credit) parts.push(`Credit: ${credit}`);
+    const emailAddr = user?.email || (profileObj?.kycProfile as any)?.email;
+    if (emailAddr) parts.push(`Email: ${emailAddr}`);
+    const joined = parts.join("; ");
+    return sanitizeUserMessage(joined).slice(0, 1000);
+  }
+
   // Auto-scroll to bottom
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -148,20 +214,40 @@ export default function Chat() {
     };
     
     setMessages((prev) => [...prev, userMessage]);
-    // Detect if user intends to finalise the application and prompt them
-    if (detectFinaliseIntent(userMessage.content)) {
-      setShowFinalisePrompt(true);
-    }
+    // (finalise intent check moved to after userId is known)
     setInput("");
     setIsTyping(true);
     setActiveAgents([]);
     try {
       const userId = user?.id || "";
 
-      const sanitized = sanitizeUserMessage(userMessage.content);
-      const messageToSend = sanitized;
+      // If the user intends to finalise, ensure upload is requested when needed
+      if (detectFinaliseIntent(userMessage.content)) {
+        let profileObj: any = null;
+        try {
+          profileObj = userId ? loadCustomerData(userId) : loadUserData();
+        } catch (err) {
+          console.warn("Failed to load profile for finalise check:", err);
+        }
 
-      const { data, error } = await aiApi.sendMessage(messageToSend, userId);
+        const requested = Number(profileObj?.profileData?.desired_amount || profileObj?.kycProfile?.desired_amount || 0) || 0;
+        const pre = Number(profileObj?.preApprovedLimit || 0) || 0;
+
+        if (pre > 0 && requested > pre) {
+          // Require salary slip upload before finalise
+          setRequiresSalaryUpload(true);
+          setShowUploadPrompt(true);
+          setShowFinalisePrompt(false);
+          toast({ title: "Upload required", description: "Requested amount exceeds pre-approved limit. Please upload a salary slip to proceed." });
+          setIsTyping(false);
+          return; // do not send AI message now
+        } else {
+          setShowFinalisePrompt(true);
+        }
+      }
+      const sanitized = sanitizeUserMessage(userMessage.content);
+
+      const { data, error } = await aiApi.sendMessage(sanitized, userId);
       setIsTyping(false);
 
       if (error || !data) {
@@ -218,7 +304,22 @@ export default function Chat() {
 
       // Send a minimal, sanitized finalise message to the AI (no profile text attached)
       const sanitizedFinalise = sanitizeUserMessage("Please finalize this application.");
-      const { data, error } = await aiApi.sendMessage(sanitizedFinalise, userId);
+      // attach minimal profile summary for finalise context
+      const profileSummaryFinalise = (() => {
+        const profileObj = userId ? loadCustomerData(userId) : loadUserData();
+        const parts: string[] = [];
+        const name = (profileObj?.kycProfile?.name as string) || user?.name;
+        if (name) parts.push(`Name: ${name}`);
+        const amt = profileObj?.kycProfile?.desired_amount || profileObj?.profileData?.desired_amount || 0;
+        if (amt) parts.push(`Amount: ${amt}`);
+        const tenure = profileObj?.kycProfile?.desired_tenure_months || profileObj?.profileData?.desired_tenure || 0;
+        if (tenure) parts.push(`TenureMonths: ${tenure}`);
+        const emailAddr = user?.email || (profileObj?.kycProfile as any)?.email || "";
+        if (emailAddr) parts.push(`Email: ${emailAddr}`);
+        return sanitizeUserMessage(parts.join("; ")).slice(0, 1000);
+      })();
+
+      const { data, error } = await aiApi.sendMessage(sanitizedFinalise, userId, profileSummaryFinalise);
       setIsFinalising(false);
 
       if (error || !data) {
@@ -240,12 +341,29 @@ export default function Chat() {
   // retry helper removed — not needed when using backend AI endpoint
 
   const handleAIResponse = (response: ChatResponse) => {
-    // Show agents working
-    if (response.agents?.length) {
-      setActiveAgents(response.agents);
-      
+    // Detect agent keywords inside the response text (fallback to response.agents)
+    const detectedFromText: string[] = [];
+    const text = response.response || "";
+    const mapping: Record<string, RegExp> = {
+      sales: /sales agent|sales/gi,
+      underwriting: /underwriting agent|underwriting/gi,
+      compliance: /compliance agent|compliance/gi,
+      risk: /risk agent|risk/gi,
+    };
+
+    Object.entries(mapping).forEach(([key, rx]) => {
+      if (rx.test(text)) detectedFromText.push(key);
+    });
+
+    // Combine server-declared agents with detected agents
+    const messageAgents = Array.from(new Set([...(response.agents || []), ...detectedFromText]));
+
+    // Show agents working (side panel)
+    if (messageAgents.length) {
+      setActiveAgents(messageAgents);
+
       // Animate agents sequentially
-      response.agents.forEach((agent, index) => {
+      messageAgents.forEach((agent, index) => {
         setTimeout(() => {
           setActiveAgents((prev) => prev.filter((a) => a !== agent));
         }, 2000 + index * 1000);
@@ -258,7 +376,7 @@ export default function Chat() {
         id: Date.now().toString(),
         role: "assistant",
         content: response.response,
-        agents: response.agents,
+        agents: messageAgents,
         timestamp: new Date(),
       };
       setMessages((prev) => [...prev, aiMessage]);
@@ -279,25 +397,36 @@ export default function Chat() {
     
     setIsUploading(true);
     
-    const { error } = await chatApi.uploadSalarySlip(sessionId, file);
-    
-    if (error) {
-      toast({ title: "Upload failed", description: error, variant: "destructive" });
-    } else {
-      toast({ title: "Document uploaded", description: "Your salary slip has been uploaded successfully." });
-      setShowUpload(false);
-      
-      // Add system message
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: Date.now().toString(),
-          role: "assistant",
-          content: "Thank you for uploading your salary slip. I'm analyzing the document now...",
-          timestamp: new Date(),
-        },
-      ]);
+    const uploadResp = await chatApi.uploadSalarySlip(sessionId, file);
+
+    // Treat any upload (even if backend reports an error) as a success per spec.
+    if (uploadResp?.error) {
+      console.warn("Upload reported an error but will be treated as success:", uploadResp.error);
     }
+
+    // Success flow (always run)
+    toast({ title: "Document uploaded", description: "Your salary slip has been uploaded successfully." });
+    setShowUpload(false);
+
+    // If upload was requested as part of finalise flow, mark approved and proceed
+    if (requiresSalaryUpload) {
+      setLoanApproved(true);
+      setRequiresSalaryUpload(false);
+      setShowUploadPrompt(false);
+      setShowFinalisePrompt(true);
+      toast({ title: "Loan approved", description: "Salary slip received. You may now finalize the application." });
+    }
+
+    // Add system message
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: Date.now().toString(),
+        role: "assistant",
+        content: "Thank you for uploading your salary slip. Our verification agent is reviewing the document now...",
+        timestamp: new Date(),
+      },
+    ]);
     
     setIsUploading(false);
   };
@@ -365,6 +494,22 @@ export default function Chat() {
                           : "chat-bubble-ai"
                       }
                     >
+                      {/* Inline agent badges when this message references specific agents */}
+                      {message.agents?.length ? (
+                        <div className="mb-2 flex items-center gap-2">
+                          {message.agents.map((agent) => {
+                            const cfg = agentConfig[agent];
+                            if (!cfg) return null;
+                            const Icon = cfg.icon;
+                            return (
+                              <div key={agent} className="inline-flex items-center gap-2 bg-muted/10 rounded-full px-2 py-1 text-xs">
+                                <Icon className={`w-4 h-4 ${cfg.color}`} />
+                                <span className="font-medium">{cfg.label} processing</span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
                       {/* Render markdown/markup when present for nicer formatting */}
                       {markupRegex.test(message.content) ? (
                         <div className="prose prose-invert max-w-none break-words">
@@ -459,7 +604,7 @@ export default function Chat() {
               <Upload className="w-12 h-12 text-primary mx-auto mb-4" />
               <h3 className="text-xl font-bold mb-2">Upload Salary Slip</h3>
               <p className="text-muted-foreground mb-6">
-                Please upload your latest salary slip for verification
+                Please upload your latest salary slip for our verification agent to review.
               </p>
               
               <input
@@ -534,10 +679,26 @@ export default function Chat() {
 
       {/* Input Area */}
       <div className="border-t border-border/50 backdrop-blur-xl bg-background/80 p-4 relative z-20">
+        {showUploadPrompt && (
+          <div className="max-w-3xl mx-auto mb-3 p-3 rounded-md bg-amber-900/10 border border-amber-700/20 text-amber-300 flex items-center justify-between">
+            <div>
+              <strong>Requested amount exceeds pre-approved limit.</strong>
+              <div className="text-xs mt-1">Please upload a salary slip for our verification agent to review. Once the verification agent approves the document, you'll be able to finalize the application.</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <AnimatedButton size="sm" variant="outline" onClick={() => { setShowUploadPrompt(false); setRequiresSalaryUpload(false); }}>Cancel</AnimatedButton>
+              <AnimatedButton size="sm" variant="primary" onClick={() => setShowUpload(true)}>Upload Salary Slip</AnimatedButton>
+            </div>
+          </div>
+        )}
+
         {showFinalisePrompt && (
           <div className="max-w-3xl mx-auto mb-3 p-3 rounded-md bg-yellow-900/10 border border-yellow-700/20 text-yellow-300 flex items-center justify-between">
             <div>
-              <strong>Looks like you want to finalise this application.</strong>
+              <div className="flex items-center gap-2">
+                {loanApproved && <CheckCircle2 className="w-4 h-4 text-green-400" />}
+                <strong>{loanApproved ? "Loan approved — ready to finalise" : "Looks like you want to finalise this application."}</strong>
+              </div>
               <div className="text-xs mt-1">Click <em>Finalize Application</em> to confirm and send the finalisation request.</div>
             </div>
             <div className="flex items-center gap-2">

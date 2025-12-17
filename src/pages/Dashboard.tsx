@@ -37,15 +37,16 @@ export default function Dashboard() {
   const [userData, setUserData] = useState<UserData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  // Load locally saved user data (if any) so dashboard can show the information the user entered
   useEffect(() => {
     const loadData = () => {
       const data = loadUserData();
-      setUserData(data);
+      setUserData(data || null);
       setIsLoading(false);
     };
 
     loadData();
-  }, []);
+  }, [user]);
 
   const handleLogout = () => {
     logout();
