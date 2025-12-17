@@ -53,8 +53,9 @@ async function apiRequest<T>(
     console.error("API Error:", { endpoint, error });
 
     // Detect AbortError (fetch aborted due to timeout or explicit abort)
-    const errName = (error as any)?.name || "";
-    const errMsg = (error as any)?.message || String(error);
+    const isErr = error instanceof Error;
+    const errName = isErr ? error.name : "";
+    const errMsg = isErr ? error.message : String(error);
     if (errName === "AbortError" || /aborted/i.test(errMsg)) {
       return { error: `Request to ${endpoint} timed out or was aborted.` };
     }

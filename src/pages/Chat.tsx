@@ -1,4 +1,5 @@
 import { motion, AnimatePresence } from "framer-motion";
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { GlassCard } from "@/components/ui/GlassCard";
@@ -25,11 +26,15 @@ import {
   X,
   Download,
 } from "lucide-react";
+import AgentBadge from "@/components/AgentBadge";
+import AgentCard from "@/components/AgentCard";
+import AgentActivityPanel from "@/components/AgentActivityPanel";
+import Confetti from "@/components/Confetti";
 
 // Markdown rendering (optional dev dependency). If you haven't installed these yet, run `npm install react-markdown remark-gfm`.
-// @ts-ignore
+
 import ReactMarkdown from "react-markdown";
-// @ts-ignore
+
 import remarkGfm from "remark-gfm";
 
 interface Message {
@@ -38,6 +43,7 @@ interface Message {
   content: string;
   agents?: string[];
   timestamp: Date;
+  highlighted?: boolean;
 }
 
 const agentConfig: Record<string, { icon: typeof Users; label: string; color: string }> = {
@@ -58,6 +64,13 @@ export default function Chat() {
   const [input, setInput] = useState("");
   const [isTyping, setIsTyping] = useState(false);
   const [activeAgents, setActiveAgents] = useState<string[]>([]);
+  const [activeAgentStates, setActiveAgentStates] = useState<{
+    key: string;
+    status: "processing" | "idle" | "done";
+    progress: number;
+    lastActive?: string;
+  }[]>([]);
+  const agentTimersRef = useRef<Record<string, number | null>>({});
   const [showUpload, setShowUpload] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [showUploadPrompt, setShowUploadPrompt] = useState(false);
@@ -68,6 +81,16 @@ export default function Chat() {
   const [showConfirmFinalise, setShowConfirmFinalise] = useState(false);
   const [isFinalising, setIsFinalising] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  // cleanup on unmount
+  useEffect(() => {
+    return () => {
+      // clear any running timers
+      Object.values(agentTimersRef.current).forEach((t) => {
+        if (t) clearInterval(t as number);
+      });
+      agentTimersRef.current = {};
+    };
+  }, []);
 
   // Initialize session
   useEffect(() => {
@@ -148,6 +171,7 @@ export default function Chat() {
   function sanitizeUserMessage(text: string) {
     if (!text) return "";
     // Remove non-printable control characters, collapse whitespace, trim, and limit length
+    // eslint-disable-next-line no-control-regex
     const cleaned = text.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "").replace(/\s+/g, " ").trim();
     return cleaned.length > 5000 ? cleaned.slice(0, 5000) : cleaned;
   }
@@ -358,15 +382,46 @@ export default function Chat() {
     // Combine server-declared agents with detected agents
     const messageAgents = Array.from(new Set([...(response.agents || []), ...detectedFromText]));
 
-    // Show agents working (side panel)
+    // Show agents working (side panel) with per-agent progress and sequencing
     if (messageAgents.length) {
-      setActiveAgents(messageAgents);
+      // Add missing agents to state
+      setActiveAgentStates((prev) => {
+        const existing = new Set(prev.map((p) => p.key));
+        const add = messageAgents.filter((m) => !existing.has(m)).map((m) => ({ key: m, status: "processing" as const, progress: 0, lastActive: "just now" }));
+        return [...prev, ...add];
+      });
 
-      // Animate agents sequentially
+      // For each agent start a progress timer if not already running
       messageAgents.forEach((agent, index) => {
-        setTimeout(() => {
-          setActiveAgents((prev) => prev.filter((a) => a !== agent));
-        }, 2000 + index * 1000);
+        if (agentTimersRef.current[agent]) return; // already running
+
+        // progressive timer increases progress until completion
+        const interval = window.setInterval(() => {
+          setActiveAgentStates((prev) => {
+            return prev.map((a) => {
+              if (a.key !== agent) return a;
+              const next = Math.min(100, a.progress + Math.round(5 + Math.random() * 12));
+              const status = next >= 90 ? "done" : "processing";
+              return { ...a, progress: next, status, lastActive: status === "done" ? "just now" : a.lastActive };
+            });
+          });
+        }, 400 + index * 80);
+
+        agentTimersRef.current[agent] = interval;
+
+        // Stop the timer after a graceful period and remove agent after short delay
+        window.setTimeout(() => {
+          const t = agentTimersRef.current[agent];
+          if (t) {
+            clearInterval(t);
+            agentTimersRef.current[agent] = null;
+          }
+          // mark done and remove after 2s
+          setActiveAgentStates((prev) => prev.map((a) => (a.key === agent ? { ...a, status: "done", progress: 100, lastActive: "just now" } : a)));
+          window.setTimeout(() => {
+            setActiveAgentStates((prev) => prev.filter((a) => a.key !== agent));
+          }, 2000 + index * 400);
+        }, 2400 + index * 1200);
       });
     }
 
@@ -378,8 +433,16 @@ export default function Chat() {
         content: response.response,
         agents: messageAgents,
         timestamp: new Date(),
+        highlighted: messageAgents.length > 0,
       };
       setMessages((prev) => [...prev, aiMessage]);
+
+      // Remove highlight after a short time to show a soft glow animation
+      if (messageAgents.length > 0) {
+        setTimeout(() => {
+          setMessages((prev) => prev.map((m) => (m.id === aiMessage.id ? { ...m, highlighted: false } : m)));
+        }, 2200);
+      }
       
       // Handle special responses
       if (response.salary_slip) {
@@ -490,24 +553,18 @@ export default function Chat() {
                     <div
                       className={
                         message.role === "user"
-                          ? "chat-bubble-user"
-                          : "chat-bubble-ai"
+                          ? "chat-bubble-user relative"
+                          : "chat-bubble-ai relative"
                       }
                     >
+                      {/* soft highlight for messages that triggered agent work */}
+                      {message.highlighted ? <div className="absolute inset-0 rounded-2xl pointer-events-none animate-glow-pulse" aria-hidden /> : null}
                       {/* Inline agent badges when this message references specific agents */}
                       {message.agents?.length ? (
-                        <div className="mb-2 flex items-center gap-2">
-                          {message.agents.map((agent) => {
-                            const cfg = agentConfig[agent];
-                            if (!cfg) return null;
-                            const Icon = cfg.icon;
-                            return (
-                              <div key={agent} className="inline-flex items-center gap-2 bg-muted/10 rounded-full px-2 py-1 text-xs">
-                                <Icon className={`w-4 h-4 ${cfg.color}`} />
-                                <span className="font-medium">{cfg.label} processing</span>
-                              </div>
-                            );
-                          })}
+                        <div className="mb-2 flex items-center gap-3 flex-wrap">
+                          {message.agents.map((agent) => (
+                            <AgentBadge key={agent} agent={agent} showProcessing size="sm" />
+                          ))}
                         </div>
                       ) : null}
                       {/* Render markdown/markup when present for nicer formatting */}
@@ -547,41 +604,7 @@ export default function Chat() {
           </div>
         </div>
 
-        {/* Agent Activity Panel */}
-        <AnimatePresence>
-          {activeAgents.length > 0 && (
-            <motion.div
-              initial={{ x: 300, opacity: 0 }}
-              animate={{ x: 0, opacity: 1 }}
-              exit={{ x: 300, opacity: 0 }}
-              className="w-80 border-l border-border/50 p-4 bg-background/80 backdrop-blur-xl"
-            >
-              <h3 className="font-semibold mb-4 flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-primary animate-pulse" />
-                Agents Working
-              </h3>
-              <div className="space-y-3">
-                {activeAgents.map((agent) => {
-                  const config = agentConfig[agent];
-                  if (!config) return null;
-                  const Icon = config.icon;
-                  return (
-                    <motion.div
-                      key={agent}
-                      initial={{ opacity: 0, x: 20 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      className="agent-status-active"
-                    >
-                      <Icon className={`w-4 h-4 ${config.color}`} />
-                      <span className="flex-1">{config.label}</span>
-                      <LoadingSpinner size="sm" />
-                    </motion.div>
-                  );
-                })}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <AgentActivityPanel agents={activeAgentStates} onClose={() => setActiveAgentStates([])} />
       </div>
 
       {/* Upload Modal */}
@@ -636,14 +659,16 @@ export default function Chat() {
             exit={{ opacity: 0 }}
             className="fixed inset-0 bg-background/80 backdrop-blur-sm z-50 flex items-center justify-center p-4"
           >
+            {showApproval && <Confetti />}
             <GlassCard className="p-8 max-w-md w-full text-center">
-              <motion.div
-                initial={{ scale: 0 }}
-                animate={{ scale: 1 }}
-                transition={{ type: "spring", delay: 0.2 }}
-              >
-                <CheckCircle2 className="w-20 h-20 text-green-500 mx-auto mb-6" />
-              </motion.div>
+                <motion.div
+                  initial={{ scale: 0 }}
+                  animate={{ scale: 1 }}
+                  transition={{ type: "spring", delay: 0.2 }}
+                  className="approval-backdrop p-4 mb-4 rounded-xl"
+                >
+                  <CheckCircle2 className="w-20 h-20 text-green-400 mx-auto mb-6 drop-shadow-xl" />
+                </motion.div>
               
               <motion.h3
                 initial={{ opacity: 0, y: 20 }}
