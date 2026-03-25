@@ -1,73 +1,47 @@
-# Welcome to your Lovable project
+# Frontend (FinSync AI)
 
-## Project info
+This folder contains the React + TypeScript client app for the FinSync AI Loan Negotiation platform.
 
-**URL**: https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID
+For full project setup (backend + frontend + architecture docs), see the root [`README.md`](../README.md).
 
-## How can I edit this code?
+## Local Development
 
-There are several ways of editing your application.
+1. Install dependencies:
 
-**Use Lovable**
+```bash
+npm install
+```
 
-Simply visit the [Lovable Project](https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID) and start prompting.
+2. Start the Vite dev server:
 
-Changes made via Lovable will be committed automatically to this repo.
-
-**Use your preferred IDE**
-
-If you want to work locally using your own IDE, you can clone this repo and push changes. Pushed changes will also be reflected in Lovable.
-
-The only requirement is having Node.js & npm installed - [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating)
-
-Follow these steps:
-
-```sh
-# Step 1: Clone the repository using the project's Git URL.
-git clone <YOUR_GIT_URL>
-
-# Step 2: Navigate to the project directory.
-cd <YOUR_PROJECT_NAME>
-
-# Step 3: Install the necessary dependencies.
-npm i
-
-# Step 4: Start the development server with auto-reloading and an instant preview.
+```bash
 npm run dev
 ```
 
-**Edit a file directly in GitHub**
+3. Open the app at:
 
-- Navigate to the desired file(s).
-- Click the "Edit" button (pencil icon) at the top right of the file view.
-- Make your changes and commit the changes.
+- `http://localhost:5173`
 
-**Use GitHub Codespaces**
+## Scripts
 
-- Navigate to the main page of your repository.
-- Click on the "Code" button (green button) near the top right.
-- Select the "Codespaces" tab.
-- Click on "New codespace" to launch a new Codespace environment.
-- Edit files directly within the Codespace and commit and push your changes once you're done.
+- `npm run dev` — Start frontend dev server
+- `npm run dev:server` — Start local Node helper server (if needed)
+- `npm run dev:all` — Start helper server + frontend together
+- `npm run build` — Production build
+- `npm run preview` — Preview built app
+- `npm run lint` — Run ESLint
+- `npm test` — Run Vitest
 
-## What technologies are used for this project?
+## Stack
 
-This project is built with:
-
-- Vite
+- React 18
 - TypeScript
-- React
-- shadcn-ui
+- Vite
 - Tailwind CSS
+- Framer Motion
+- TanStack Query
 
-## How can I deploy this project?
+## Notes
 
-Simply open [Lovable](https://lovable.dev/projects/REPLACE_WITH_PROJECT_ID) and click on Share -> Publish.
-
-## Can I connect a custom domain to my Lovable project?
-
-Yes, you can!
-
-To connect a domain, navigate to Project > Settings > Domains and click Connect Domain.
-
-Read more here: [Setting up a custom domain](https://docs.lovable.dev/features/custom-domain#custom-domain)
+- In development, API calls use relative paths and are expected to resolve via local backend/proxy setup.
+- In production mode, the app uses the configured hosted backend base URL defined in `src/lib/api.ts`.
