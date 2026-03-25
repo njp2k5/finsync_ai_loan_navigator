@@ -91,19 +91,19 @@ This analysis summarizes expected operational and business tradeoffs for adoptin
 
 ## Impact
 
-### Impact 1
+### Impact of emotion aware AI on Loan Conversion
 
 ![Impact 1](assets/images/impact1.png)
 
-### Impact 2
+### Digital Loan Conversion Rate Comparison
 
 ![Impact 2](assets/images/impact2.png)
 
-### Impact 3
+### Projected ROI Distribution
 
 ![Impact 3](assets/images/impact3.png)
 
-### Impact 4
+### Pie Chart for Loan Conversion Impact
 
 ![Impact 4](assets/images/impact%204.png)
 
